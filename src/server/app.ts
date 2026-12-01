@@ -9,6 +9,7 @@ import { verifyOfflineProofBundle } from "./crypto/flightRecorder.js";
 import type { DetentRuntime } from "./engine/runtime.js";
 import { SCENARIOS } from "./engine/scenarios.js";
 import { handleMcpJsonRpc, type JsonRpcRequest } from "./mcp/handler.js";
+import { validatePolicyAstExpression } from "./policy/astEvaluator.js";
 import { TOOL_CATALOG } from "./tools/registry.js";
 
 const PolicyPatchSchema = z.object({
@@ -21,6 +22,7 @@ const PolicyPatchSchema = z.object({
   enforceEgressAllowlist: z.boolean().optional(),
   redactPiiSecrets: z.boolean().optional(),
   injectionRiskThreshold: z.number().min(5).max(100).optional(),
+  customRuleExpression: z.string().max(512).optional(),
 });
 
 const ExecuteRunSchema = z.object({
@@ -114,8 +116,35 @@ export function createDetentApp(runtime: DetentRuntime, staticDir?: string): Hon
   app.put("/api/policies", async (c) => {
     const body = await c.req.json();
     const patch = PolicyPatchSchema.parse(body);
+    if (patch.customRuleExpression && patch.customRuleExpression.trim().length > 0) {
+      const check = validatePolicyAstExpression(patch.customRuleExpression);
+      if (!check.valid) {
+        return c.json(
+          { error: `Invalid Policy AST expression: ${check.error}` },
+          400
+        );
+      }
+    }
     const updated = runtime.store.updateActivePolicy(patch);
     return c.json(updated);
+  });
+
+  app.post("/api/policies/validate-ast", async (c) => {
+    const body = (await c.req.json()) as { expression?: string };
+    const expr = typeof body?.expression === "string" ? body.expression.trim() : "";
+    if (!expr) {
+      return c.json({ valid: true, nodeCount: 0, empty: true });
+    }
+    const check = validatePolicyAstExpression(expr);
+    return c.json(
+      {
+        valid: check.valid,
+        nodeCount: check.nodeCount,
+        error: check.error ?? null,
+        empty: false,
+      },
+      check.valid ? 200 : 400
+    );
   });
 
   app.get("/api/approvals", (c) => {
@@ -211,8 +240,38 @@ export function createDetentApp(runtime: DetentRuntime, staticDir?: string): Hon
   });
 
   app.post("/api/proof/verify", async (c) => {
-    const bundle = (await c.req.json()) as DetentProofBundle;
-    const verification = verifyOfflineProofBundle(bundle);
+    let raw: unknown;
+    try {
+      raw = await c.req.json();
+    } catch {
+      return c.json(
+        verifyOfflineProofBundle(null as unknown as DetentProofBundle),
+        422
+      );
+    }
+    const queryExpectedKey = c.req.query("expectedKey") || undefined;
+    let bundle: DetentProofBundle;
+    let expectedKeyFingerprint = queryExpectedKey;
+
+    if (
+      raw &&
+      typeof raw === "object" &&
+      "bundle" in raw &&
+      typeof (raw as { bundle?: unknown }).bundle === "object"
+    ) {
+      const envelope = raw as {
+        bundle: DetentProofBundle;
+        expectedKeyFingerprint?: string;
+      };
+      bundle = envelope.bundle;
+      expectedKeyFingerprint = envelope.expectedKeyFingerprint || queryExpectedKey;
+    } else {
+      bundle = raw as DetentProofBundle;
+    }
+
+    const verification = verifyOfflineProofBundle(bundle, {
+      expectedKeyFingerprint,
+    });
     return c.json(verification, verification.valid ? 200 : 422);
   });
 

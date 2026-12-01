@@ -89,11 +89,39 @@ export const detentApi = {
     }),
   exportProofBundle: (runId: string) =>
     requestJson<DetentProofBundle>(`/api/runs/${encodeURIComponent(runId)}/proof`),
-  verifyProofBundle: (bundle: DetentProofBundle) =>
-    requestJson<OfflineProofVerificationResult>("/api/proof/verify", {
+  verifyProofBundle: async (
+    bundle: unknown,
+    expectedKeyFingerprint?: string
+  ): Promise<OfflineProofVerificationResult> => {
+    const query = expectedKeyFingerprint?.trim()
+      ? `?expectedKey=${encodeURIComponent(expectedKeyFingerprint.trim())}`
+      : "";
+    const res = await fetch(`/api/proof/verify${query}`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bundle),
-    }),
+    });
+    const data = (await res.json()) as OfflineProofVerificationResult;
+    if (!res.ok && res.status !== 422) {
+      throw new Error((data as unknown as { error?: string })?.error || `HTTP ${res.status}`);
+    }
+    return data;
+  },
+  validatePolicyAst: async (
+    expression: string
+  ): Promise<{ valid: boolean; nodeCount: number; error: string | null; empty: boolean }> => {
+    const res = await fetch("/api/policies/validate-ast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expression }),
+    });
+    return (await res.json()) as {
+      valid: boolean;
+      nodeCount: number;
+      error: string | null;
+      empty: boolean;
+    };
+  },
   getPendingApprovals: () =>
     requestJson<{ pending: HitlApprovalRecord[] }>("/api/approvals").then((r) => r.pending),
   getLedger: () =>

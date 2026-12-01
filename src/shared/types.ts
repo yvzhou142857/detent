@@ -32,6 +32,7 @@ export interface PolicyConfig {
   enforceEgressAllowlist: boolean;
   redactPiiSecrets: boolean;
   injectionRiskThreshold: number;
+  customRuleExpression: string;
   updatedAt: string;
 }
 
@@ -45,6 +46,7 @@ export interface PolicyPatch {
   enforceEgressAllowlist?: boolean;
   redactPiiSecrets?: boolean;
   injectionRiskThreshold?: number;
+  customRuleExpression?: string;
 }
 
 export interface PredicateCheck {
@@ -258,6 +260,7 @@ export interface DetentProofBundle {
   run: ExecutionRun;
   frames: ExecutionFrame[];
   bundleDigestSha256: string;
+  bundleSignature: string;
 }
 
 export interface OfflineProofVerificationResult {
@@ -267,7 +270,10 @@ export interface OfflineProofVerificationResult {
   checkedFrames: number;
   publicKeyFingerprint: string;
   fingerprintMatch: boolean;
+  expectedKeyMatch: boolean | null;
   bundleDigestMatch: boolean;
+  bundleSignatureValid: boolean;
+  runIdConsistencyMatch: boolean;
   headHashMatch: boolean;
   chainVerification: ChainVerificationResult;
   errors: string[];

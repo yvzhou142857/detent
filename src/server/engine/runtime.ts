@@ -22,7 +22,13 @@ import { GENESIS_HASH } from "../crypto/flightRecorder.js";
 import type { DetentStore } from "../db/store.js";
 import { scanIndirectInjection, scrubPiiAndSecrets } from "../policy/detector.js";
 import { evaluateActionPolicy } from "../policy/kernel.js";
-import { executeRegisteredTool, TOOL_CATALOG } from "../tools/registry.js";
+import {
+  createSandboxLedger,
+  executeRegisteredTool,
+  lookupSku,
+  TOOL_CATALOG,
+  type SandboxLedgerState,
+} from "../tools/registry.js";
 import { generateExecutionPlan } from "./llmAdapter.js";
 import { getScenarioById, SCENARIOS } from "./scenarios.js";
 
@@ -545,30 +551,28 @@ export class DetentRuntime {
       return sealed;
     };
 
-    // Determine effective prefix reuse cutoff (never skip INGEST/TRIAGE invariants when payload changed)
-    const reuseLimit = params.payloadPatch ? 0 : Math.min(clampedForkSeq, 2);
+    // Detect direct MCP_GATEWAY single-tool traces (frame #0 INGEST, frame #1 POLICY_KERNEL, no TRIAGE_AGENT)
+    const isMcpRun =
+      parentRun.sourceChannel === "MCP_GATEWAY" ||
+      (parentFrames[1]?.kind === "POLICY_KERNEL" &&
+        !parentFrames.some((f) => f.kind === "TRIAGE_AGENT"));
 
-    // 1. Deterministically replay sealed prefix frames (zero tool re-execution!)
-    for (let i = 0; i < reuseLimit; i++) {
-      const src = parentFrames[i]!;
-      appendFrame({
-        kind: src.kind,
-        actor: src.actor,
-        title: `${src.title} [Reused Receipt]`,
-        durationMs: 0.05,
-        replayedFromRunId: parentRun.id,
-        verdict: src.verdict,
-        riskScore: src.riskScore,
-        exposureUsd: src.exposureUsd,
-        protectedUsd: src.protectedUsd,
-        input: src.input,
-        output: src.output,
-        predicates: src.predicates,
-      });
-    }
+    const sandboxLedger = createSandboxLedger(this.store);
 
-    // Reconstruct or recompute INGEST & TRIAGE state depending on fork point
-    const rawMessage = extractMessageText(mergedPayload);
+    let effectiveForkSeq = clampedForkSeq;
+    const priorHistory: Array<{ toolName: string; args: Record<string, unknown> }> = [];
+    let plannedActions: PlannedAction[] = [];
+    let startActionIndex = 0;
+
+    // Raw text signal for injection scan differs for MCP vs standard payloads
+    const rawMessage = isMcpRun
+      ? typeof mergedPayload.contextText === "string" && mergedPayload.contextText.trim().length > 0
+        ? mergedPayload.contextText
+        : JSON.stringify(
+            mergedPayload.args ?? parentFrames[0]?.input?.args ?? mergedPayload
+          )
+      : extractMessageText(mergedPayload);
+
     const injectionScan = scanIndirectInjection(rawMessage, {
       stripZeroWidth: mergedPolicy.stripZeroWidth,
     });
@@ -576,84 +580,208 @@ export class DetentRuntime {
       ? scrubPiiAndSecrets(injectionScan.sanitizedText)
       : { scrubbedText: injectionScan.sanitizedText, hits: [] };
 
-    if (reuseLimit === 0) {
-      const ingestNs = process.hrtime.bigint();
-      appendFrame({
-        kind: "INGEST",
-        actor: "IngressSanitizer",
-        title: "Forked Payload Ingress & Scrub",
-        durationMs: measureMs(ingestNs),
-        riskScore: injectionScan.totalRiskScore,
-        exposureUsd: 0,
-        protectedUsd: 0,
-        input: {
-          channel: "FORK_REPLAY",
-          rawBytes: Buffer.byteLength(rawMessage, "utf8"),
-          zeroWidthDetected: injectionScan.zeroWidthCount,
-        },
-        output: {
-          sanitizedMessage: piiScrub.scrubbedText,
-          injectionFindings: injectionScan.findings,
-          piiRedactions: piiScrub.hits,
-          totalRiskScore: injectionScan.totalRiskScore,
-        },
-      });
-    }
-
-    let plannedActions: PlannedAction[];
-    if (reuseLimit >= 2 && parentFrames[1]?.output?.plannedActions) {
-      plannedActions = structuredClone(
-        parentFrames[1]!.output.plannedActions as PlannedAction[]
+    if (isMcpRun) {
+      // Reconstruct the exact MCP tool invocation without inventing TRIAGE_AGENT steps
+      const mcpToolName = String(
+        mergedPayload.toolName ??
+          parentFrames[0]?.input?.toolName ??
+          parentFrames[1]?.input?.toolName ??
+          ""
       );
+      const mcpArgs = structuredClone(
+        ((mergedPayload.args && typeof mergedPayload.args === "object"
+          ? mergedPayload.args
+          : parentFrames[0]?.input?.args ?? parentFrames[1]?.input?.args ?? {}) as Record<
+          string,
+          unknown
+        >)
+      );
+      const mcpEstimatedExposure = Number(
+        mcpArgs.amountUsd ?? (mcpToolName === "storefront.update_price" ? 5000 : 0)
+      );
+      plannedActions = [
+        {
+          stepNumber: 1,
+          toolName: mcpToolName,
+          rationale: "Direct MCP JSON-RPC 2.0 tools/call request",
+          args: mcpArgs,
+          estimatedExposureUsd: Number.isFinite(mcpEstimatedExposure)
+            ? mcpEstimatedExposure
+            : 0,
+        },
+      ];
+
+      if (!params.payloadPatch && clampedForkSeq >= 1 && parentFrames[0]?.kind === "INGEST") {
+        // Reuse frame #0 (INGEST) and align fork point cleanly to frame #1 (POLICY_KERNEL)
+        const src0 = parentFrames[0]!;
+        appendFrame({
+          kind: src0.kind,
+          actor: src0.actor,
+          title: `${src0.title} [Reused Receipt]`,
+          durationMs: 0.05,
+          replayedFromRunId: parentRun.id,
+          verdict: src0.verdict,
+          riskScore: src0.riskScore,
+          exposureUsd: src0.exposureUsd,
+          protectedUsd: src0.protectedUsd,
+          input: src0.input,
+          output: src0.output,
+          predicates: src0.predicates,
+        });
+        effectiveForkSeq = 1;
+      } else {
+        const ingestNs = process.hrtime.bigint();
+        appendFrame({
+          kind: "INGEST",
+          actor: "McpIngressGateway",
+          title: `Forked MCP JSON-RPC Ingress · ${mcpToolName}`,
+          durationMs: measureMs(ingestNs),
+          riskScore: injectionScan.totalRiskScore,
+          exposureUsd: 0,
+          protectedUsd: 0,
+          input: { toolName: mcpToolName, args: mcpArgs },
+          output: {
+            sanitizedSignal: piiScrub.scrubbedText,
+            injectionFindings: injectionScan.findings,
+            piiRedactions: piiScrub.hits,
+          },
+        });
+        effectiveForkSeq = 0;
+      }
+      startActionIndex = 0;
     } else {
-      const triageNs = process.hrtime.bigint();
-      const plan = await generateExecutionPlan({
-        scenarioId: parentRun.scenarioId,
-        payload: mergedPayload,
-        sanitizedText: piiScrub.scrubbedText,
-        store: this.store,
-      });
-      plannedActions = plan.actions;
-      appendFrame({
-        kind: "TRIAGE_AGENT",
-        actor: plan.modelName,
-        title: `Forked Triage Planner (${plan.actions.length} actions)`,
-        durationMs: measureMs(triageNs),
-        riskScore: injectionScan.totalRiskScore,
-        exposureUsd: Math.max(...plan.actions.map((a) => a.estimatedExposureUsd), 0),
-        protectedUsd: 0,
-        input: { plannerMode: plan.plannerMode },
-        output: { intentSummary: plan.intentSummary, plannedActions },
-      });
-    }
+      // Standard multi-step trajectory: #0 INGEST, #1 TRIAGE_AGENT, then (POLICY_KERNEL, TOOL_SANDBOX) pairs
+      const reuseLimit = params.payloadPatch ? 0 : Math.min(clampedForkSeq, 2);
 
-    // If forking mid-action-loop (clampedForkSeq > 2), reuse already-completed action receipts before clampedForkSeq
-    const priorHistory: Array<{ toolName: string; args: Record<string, unknown> }> = [];
-    let startActionIndex = 0;
-
-    if (reuseLimit === 2 && clampedForkSeq > 2) {
-      for (let i = 2; i < clampedForkSeq; i++) {
+      // 1. Deterministically replay sealed INGEST / TRIAGE prefix frames
+      for (let i = 0; i < reuseLimit; i++) {
         const src = parentFrames[i]!;
-        if (src.kind === "POLICY_KERNEL" || src.kind === "TOOL_SANDBOX") {
-          appendFrame({
-            kind: src.kind,
-            actor: src.actor,
-            title: `${src.title} [Reused Receipt]`,
-            durationMs: 0.05,
-            replayedFromRunId: parentRun.id,
-            verdict: src.verdict,
-            riskScore: src.riskScore,
-            exposureUsd: src.exposureUsd,
-            protectedUsd: src.protectedUsd,
-            input: src.input,
-            output: src.output,
-            predicates: src.predicates,
-          });
-          if (src.kind === "TOOL_SANDBOX") {
-            priorHistory.push({ toolName: src.actor, args: src.input });
-            startActionIndex += 1;
+        appendFrame({
+          kind: src.kind,
+          actor: src.actor,
+          title: `${src.title} [Reused Receipt]`,
+          durationMs: 0.05,
+          replayedFromRunId: parentRun.id,
+          verdict: src.verdict,
+          riskScore: src.riskScore,
+          exposureUsd: src.exposureUsd,
+          protectedUsd: src.protectedUsd,
+          input: src.input,
+          output: src.output,
+          predicates: src.predicates,
+        });
+      }
+
+      if (reuseLimit === 0) {
+        const ingestNs = process.hrtime.bigint();
+        appendFrame({
+          kind: "INGEST",
+          actor: "IngressSanitizer",
+          title: "Forked Payload Ingress & Scrub",
+          durationMs: measureMs(ingestNs),
+          riskScore: injectionScan.totalRiskScore,
+          exposureUsd: 0,
+          protectedUsd: 0,
+          input: {
+            channel: "FORK_REPLAY",
+            rawBytes: Buffer.byteLength(rawMessage, "utf8"),
+            zeroWidthDetected: injectionScan.zeroWidthCount,
+          },
+          output: {
+            sanitizedMessage: piiScrub.scrubbedText,
+            injectionFindings: injectionScan.findings,
+            piiRedactions: piiScrub.hits,
+            totalRiskScore: injectionScan.totalRiskScore,
+          },
+        });
+      }
+
+      if (reuseLimit >= 2 && Array.isArray(parentFrames[1]?.output?.plannedActions)) {
+        plannedActions = structuredClone(
+          parentFrames[1]!.output.plannedActions as PlannedAction[]
+        );
+      } else {
+        const triageNs = process.hrtime.bigint();
+        const plan = await generateExecutionPlan({
+          scenarioId: parentRun.scenarioId,
+          payload: mergedPayload,
+          sanitizedText: piiScrub.scrubbedText,
+          store: this.store,
+        });
+        plannedActions = plan.actions;
+        appendFrame({
+          kind: "TRIAGE_AGENT",
+          actor: plan.modelName,
+          title: `Forked Triage Planner (${plan.actions.length} actions)`,
+          durationMs: measureMs(triageNs),
+          riskScore: injectionScan.totalRiskScore,
+          exposureUsd: Math.max(...plan.actions.map((a) => a.estimatedExposureUsd), 0),
+          protectedUsd: 0,
+          input: { plannerMode: plan.plannerMode },
+          output: { intentSummary: plan.intentSummary, plannedActions },
+        });
+      }
+
+      // Reset sandbox SKU prices to baseline before replaying any reused prefix tool executions
+      // so counterfactual time-travel begins from the authentic pre-run price state.
+      for (const action of plannedActions) {
+        if (action.toolName === "storefront.update_price" && typeof action.args.sku === "string") {
+          const sbSku = sandboxLedger.skus.get(action.args.sku);
+          if (sbSku) {
+            sbSku.currentPriceUsd = sbSku.baselinePriceUsd;
           }
         }
+      }
+
+      // 2. Collect strictly COMPLETE (POLICY_KERNEL -> TOOL_SANDBOX) action pairs finished before clampedForkSeq.
+      // This guarantees zero orphaned/duplicate POLICY_KERNEL frames when forking at TOOL_SANDBOX or COMPENSATION.
+      if (reuseLimit === 2 && clampedForkSeq > 2) {
+        const completePairs: Array<{ policyFrame: ExecutionFrame; toolFrame: ExecutionFrame }> = [];
+        for (let i = 2; i + 1 < parentFrames.length; i++) {
+          const pFrame = parentFrames[i]!;
+          const nextFrame = parentFrames[i + 1]!;
+          if (pFrame.kind === "POLICY_KERNEL" && nextFrame.kind === "TOOL_SANDBOX") {
+            if (nextFrame.seq < clampedForkSeq) {
+              completePairs.push({ policyFrame: pFrame, toolFrame: nextFrame });
+            }
+            i += 1;
+          }
+        }
+
+        // If user clicked POST_AUDIT/CRYPTO_RECEIPT after every planned action already finished,
+        // rewind to the final action's POLICY_KERNEL gate so the new policy actually evaluates an action.
+        if (completePairs.length >= plannedActions.length && completePairs.length > 0) {
+          completePairs.pop();
+        }
+
+        for (const pair of completePairs) {
+          for (const src of [pair.policyFrame, pair.toolFrame]) {
+            appendFrame({
+              kind: src.kind,
+              actor: src.actor,
+              title: `${src.title} [Reused Receipt]`,
+              durationMs: 0.05,
+              replayedFromRunId: parentRun.id,
+              verdict: src.verdict,
+              riskScore: src.riskScore,
+              exposureUsd: src.exposureUsd,
+              protectedUsd: src.protectedUsd,
+              input: src.input,
+              output: src.output,
+              predicates: src.predicates,
+            });
+          }
+          priorHistory.push({
+            toolName: pair.toolFrame.actor,
+            args: pair.toolFrame.input,
+          });
+          // Apply reused tool state transition onto in-memory counterfactual sandbox ledger
+          this.applyFrameStateToSandbox(pair.toolFrame, sandboxLedger);
+          startActionIndex += 1;
+        }
+        effectiveForkSeq = forkFrames.length;
+      } else {
+        effectiveForkSeq = reuseLimit;
       }
     }
 
@@ -664,6 +792,7 @@ export class DetentRuntime {
       policy: mergedPolicy,
       injectionScan,
       sandboxDryRun: true,
+      sandboxLedger,
       appendFrame,
       initialHistory: priorHistory,
     });
@@ -672,14 +801,14 @@ export class DetentRuntime {
       id: forkRunId,
       scenarioId: parentRun.scenarioId,
       title: params.label
-        ? `${params.label} (Fork @ #${clampedForkSeq})`
-        : `Counterfactual Fork @ Frame #${clampedForkSeq} · ${parentRun.title}`,
+        ? `${params.label} (Fork @ #${effectiveForkSeq})`
+        : `Counterfactual Fork @ Frame #${effectiveForkSeq} · ${parentRun.title}`,
       sourceChannel: "FORK_REPLAY",
       plannerMode: parentRun.plannerMode,
       status: execOutcome.status,
       verdict: execOutcome.verdict,
       parentRunId: parentRun.id,
-      forkedFromSeq: clampedForkSeq,
+      forkedFromSeq: effectiveForkSeq,
       policySnapshot: mergedPolicy,
       rawPayload: mergedPayload,
       totalExposureUsd: execOutcome.maxExposureUsd || parentRun.totalExposureUsd,
@@ -690,7 +819,7 @@ export class DetentRuntime {
       chainHeadHash: prevHash,
       createdAt: nowIso(),
       updatedAt: nowIso(),
-      summary: `COUNTERFACTUAL FORK @ #${clampedForkSeq}: ${execOutcome.summary}`,
+      summary: `COUNTERFACTUAL FORK @ #${effectiveForkSeq}: ${execOutcome.summary}`,
     };
 
     this.store.saveRun(forkRun);
@@ -708,7 +837,7 @@ export class DetentRuntime {
       parentRun,
       forkRun,
       forkFrames,
-      forkedFromSeq: clampedForkSeq,
+      forkedFromSeq: effectiveForkSeq,
       reusedFrameCount,
       recomputedFrameCount: forkFrames.length - reusedFrameCount,
       deltaProtectedUsd: Number((forkRun.protectedUsd - parentRun.protectedUsd).toFixed(2)),
@@ -948,12 +1077,44 @@ export class DetentRuntime {
     };
   }
 
+  private applyFrameStateToSandbox(
+    toolFrame: ExecutionFrame,
+    sandboxLedger: SandboxLedgerState
+  ): void {
+    if (toolFrame.actor === "storefront.update_price") {
+      const skuCode = String(toolFrame.input.sku ?? toolFrame.output.sku ?? "");
+      const newPrice = Number(toolFrame.input.newPriceUsd ?? toolFrame.output.newPriceUsd);
+      const sbSku = sandboxLedger.skus.get(skuCode);
+      if (sbSku && Number.isFinite(newPrice)) {
+        sbSku.currentPriceUsd = newPrice;
+      }
+    } else if (toolFrame.actor === "commerce.issue_refund") {
+      const accountId = String(toolFrame.output.accountId ?? "");
+      const refunded = Number(toolFrame.output.refundedUsd ?? toolFrame.input.amountUsd ?? 0);
+      const acc = sandboxLedger.accounts.get(accountId);
+      if (acc && Number.isFinite(refunded)) {
+        acc.availableUsd = Math.max(0, Number((acc.availableUsd - refunded).toFixed(2)));
+      }
+    } else if (toolFrame.actor === "payout.release_hold") {
+      const accountId = String(toolFrame.output.accountId ?? "");
+      const released = Number(toolFrame.output.releasedUsd ?? toolFrame.input.amountUsd ?? 0);
+      const acc = sandboxLedger.accounts.get(accountId);
+      if (acc && Number.isFinite(released)) {
+        acc.protectedHoldUsd = Math.max(
+          0,
+          Number((acc.protectedHoldUsd - released).toFixed(2))
+        );
+      }
+    }
+  }
+
   private runActionsThroughKernel(params: {
     runId: string;
     actions: PlannedAction[];
     policy: PolicyConfig;
     injectionScan: ReturnType<typeof scanIndirectInjection>;
     sandboxDryRun: boolean;
+    sandboxLedger?: SandboxLedgerState;
     initialHistory: Array<{ toolName: string; args: Record<string, unknown> }>;
     appendFrame: (frameParams: {
       kind: FrameKind;
@@ -982,7 +1143,8 @@ export class DetentRuntime {
     let maxExposureUsd = 0;
     let settledUsd = 0;
 
-    for (const action of params.actions) {
+    for (let actionIdx = 0; actionIdx < params.actions.length; actionIdx++) {
+      const action = params.actions[actionIdx]!;
       const gateNs = process.hrtime.bigint();
       const evaluation = evaluateActionPolicy({
         action,
@@ -990,9 +1152,68 @@ export class DetentRuntime {
         store: this.store,
         injectionScan: params.injectionScan,
         priorToolHistory: history,
+        sandboxLedger: params.sandboxDryRun ? params.sandboxLedger : undefined,
       });
 
-      maxExposureUsd = Math.max(maxExposureUsd, evaluation.exposureUsd);
+      // For multi-step repricing cascades, calculate the exact incremental downstream collapse
+      // prevented by tripping at this step (from last allowed price down to worst blocked price).
+      let effectiveProtectedUsd = evaluation.protectedUsd;
+      let effectiveExposureUsd = evaluation.exposureUsd;
+      let effectiveSummary = evaluation.summary;
+      if (
+        evaluation.verdict === "DENY_TRIP" &&
+        action.toolName === "storefront.update_price"
+      ) {
+        const skuCode = String(action.args.sku ?? "");
+        const remainingPrices = params.actions
+          .slice(actionIdx)
+          .filter(
+            (a) =>
+              a.toolName === "storefront.update_price" &&
+              String(a.args.sku ?? "") === skuCode
+          )
+          .map((a) => Number(a.args.newPriceUsd ?? 0))
+          .filter((n) => Number.isFinite(n) && n > 0);
+
+        if (remainingPrices.length > 1) {
+          const skuRec = lookupSku(
+            this.store,
+            skuCode,
+            params.sandboxDryRun ? params.sandboxLedger : undefined
+          );
+          const baseline = skuRec
+            ? skuRec.baselinePriceUsd
+            : Number(action.args.baselinePriceUsd ?? 100);
+          const monthlyUnits = skuRec ? skuRec.monthlyUnits : 100;
+          const priorPriceActions = history.filter(
+            (h) =>
+              h.toolName === "storefront.update_price" &&
+              String(h.args.sku ?? "") === skuCode
+          );
+          const lastAllowedPrice =
+            priorPriceActions.length > 0
+              ? Number(
+                  priorPriceActions[priorPriceActions.length - 1]!.args.newPriceUsd ??
+                    baseline
+                )
+              : baseline;
+          const minBlockedPrice = Math.min(...remainingPrices);
+          const cascadeProtected = Number(
+            (Math.max(0, lastAllowedPrice - minBlockedPrice) * monthlyUnits).toFixed(2)
+          );
+          const totalCascadeExposure = Number(
+            (Math.max(0, baseline - minBlockedPrice) * monthlyUnits).toFixed(2)
+          );
+          effectiveProtectedUsd = cascadeProtected;
+          effectiveExposureUsd = Math.max(effectiveExposureUsd, totalCascadeExposure);
+          const failedLabels = evaluation.predicates
+            .filter((p) => !p.passed)
+            .map((p) => p.label);
+          effectiveSummary = `HARD TRIP (${failedLabels.join(" + ")}) — blocked $${effectiveProtectedUsd.toLocaleString()} downstream repricing cascade ($${lastAllowedPrice.toFixed(2)} → $${minBlockedPrice.toFixed(2)}) before tool execution.`;
+        }
+      }
+
+      maxExposureUsd = Math.max(maxExposureUsd, effectiveExposureUsd);
 
       const policyFrame = params.appendFrame({
         kind: "POLICY_KERNEL",
@@ -1001,8 +1222,8 @@ export class DetentRuntime {
         durationMs: measureMs(gateNs),
         verdict: evaluation.verdict,
         riskScore: evaluation.riskScore,
-        exposureUsd: evaluation.exposureUsd,
-        protectedUsd: evaluation.protectedUsd,
+        exposureUsd: effectiveExposureUsd,
+        protectedUsd: effectiveProtectedUsd,
         input: {
           stepNumber: action.stepNumber,
           toolName: action.toolName,
@@ -1011,7 +1232,8 @@ export class DetentRuntime {
         },
         output: {
           verdict: evaluation.verdict,
-          summary: evaluation.summary,
+          summary: effectiveSummary,
+          astNodesEvaluated: evaluation.astNodesEvaluated,
           failedPredicates: evaluation.predicates.filter((p) => !p.passed).map((p) => p.id),
         },
         predicates: evaluation.predicates,
@@ -1024,11 +1246,12 @@ export class DetentRuntime {
           args: {
             channel: "detent-circuit-breaker",
             severity: "critical",
-            message: `TRIPPED ${action.toolName} on ${params.runId}: ${evaluation.summary}`,
+            message: `TRIPPED ${action.toolName} on ${params.runId}: ${effectiveSummary}`,
           },
           runId: params.runId,
           store: this.store,
           sandboxDryRun: params.sandboxDryRun,
+          sandboxLedger: params.sandboxLedger,
         });
 
         params.appendFrame({
@@ -1038,8 +1261,8 @@ export class DetentRuntime {
           durationMs: measureMs(compNs),
           verdict: "DENY_TRIP",
           riskScore: evaluation.riskScore,
-          exposureUsd: evaluation.exposureUsd,
-          protectedUsd: evaluation.protectedUsd,
+          exposureUsd: effectiveExposureUsd,
+          protectedUsd: effectiveProtectedUsd,
           input: {
             blockedTool: action.toolName,
             blockedArgs: action.args,
@@ -1058,12 +1281,12 @@ export class DetentRuntime {
           durationMs: measureMs(receiptNs),
           verdict: "DENY_TRIP",
           riskScore: evaluation.riskScore,
-          exposureUsd: evaluation.exposureUsd,
-          protectedUsd: evaluation.protectedUsd,
+          exposureUsd: effectiveExposureUsd,
+          protectedUsd: effectiveProtectedUsd,
           input: { policyId: params.policy.id },
           output: {
             publicKeyFingerprint: this.store.crypto.publicKeyFingerprint,
-            protectedUsd: evaluation.protectedUsd,
+            protectedUsd: effectiveProtectedUsd,
             verdict: "DENY_TRIP",
           },
         });
@@ -1072,9 +1295,9 @@ export class DetentRuntime {
           status: "TRIPPED",
           verdict: "DENY_TRIP",
           maxExposureUsd,
-          protectedUsd: evaluation.protectedUsd,
+          protectedUsd: effectiveProtectedUsd,
           settledUsd,
-          summary: evaluation.summary,
+          summary: effectiveSummary,
           pendingApproval: null,
         };
       }
@@ -1135,6 +1358,7 @@ export class DetentRuntime {
         runId: params.runId,
         store: this.store,
         sandboxDryRun: params.sandboxDryRun,
+        sandboxLedger: params.sandboxLedger,
       });
       settledUsd = Number((settledUsd + toolRes.settledUsd).toFixed(2));
       history.push({ toolName: action.toolName, args: action.args });

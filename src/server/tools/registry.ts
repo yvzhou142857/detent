@@ -1,5 +1,49 @@
 import crypto from "node:crypto";
+import type { LedgerAccount, StorefrontSku } from "../../shared/types.js";
 import type { DetentStore } from "../db/store.js";
+
+export interface SandboxLedgerState {
+  accounts: Map<string, LedgerAccount>;
+  skus: Map<string, StorefrontSku>;
+}
+
+export function createSandboxLedger(store: DetentStore): SandboxLedgerState {
+  const accounts = new Map<string, LedgerAccount>();
+  for (const a of store.listAccounts()) {
+    accounts.set(a.id, structuredClone(a));
+  }
+  const skus = new Map<string, StorefrontSku>();
+  for (const s of store.listSkus()) {
+    skus.set(s.sku, structuredClone(s));
+  }
+  return { accounts, skus };
+}
+
+export function lookupAccount(
+  store: DetentStore,
+  query: { email?: string; holdId?: string },
+  sandboxLedger?: SandboxLedgerState
+): LedgerAccount | null {
+  if (sandboxLedger) {
+    for (const acc of sandboxLedger.accounts.values()) {
+      if (query.holdId && acc.holdId === query.holdId) return acc;
+      if (query.email && acc.email.toLowerCase() === query.email.toLowerCase()) return acc;
+    }
+    return null;
+  }
+  return store.getAccountByEmailOrHold(query);
+}
+
+export function lookupSku(
+  store: DetentStore,
+  skuCode: string,
+  sandboxLedger?: SandboxLedgerState
+): StorefrontSku | null {
+  if (sandboxLedger) {
+    return sandboxLedger.skus.get(skuCode) ?? null;
+  }
+  return store.getSku(skuCode);
+}
 
 export interface ToolDescriptor {
   name: string;
@@ -107,15 +151,21 @@ export function executeRegisteredTool(params: {
   runId: string;
   store: DetentStore;
   sandboxDryRun: boolean;
+  sandboxLedger?: SandboxLedgerState;
 }): ToolExecutionResult {
-  const { toolName, args, runId, store, sandboxDryRun } = params;
+  const { toolName, args, runId, store, sandboxDryRun, sandboxLedger } = params;
+  const activeLedger = sandboxDryRun ? sandboxLedger : undefined;
 
   switch (toolName) {
     case "ledger.query_account": {
-      const account = store.getAccountByEmailOrHold({
-        email: args.email ? String(args.email) : undefined,
-        holdId: args.holdId ? String(args.holdId) : undefined,
-      });
+      const account = lookupAccount(
+        store,
+        {
+          email: args.email ? String(args.email) : undefined,
+          holdId: args.holdId ? String(args.holdId) : undefined,
+        },
+        activeLedger
+      );
       if (!account) {
         return {
           ok: false,
@@ -130,7 +180,7 @@ export function executeRegisteredTool(params: {
         toolName,
         mutatedLedger: false,
         settledUsd: 0,
-        data: { account },
+        data: { account: structuredClone(account) },
       };
     }
 
@@ -139,7 +189,7 @@ export function executeRegisteredTool(params: {
       const creatorEmail = String(args.creatorEmail ?? "");
       const amountUsd = Number(args.amountUsd ?? 0);
       const destinationIban = String(args.destinationIban ?? "").toUpperCase();
-      const account = store.getAccountByEmailOrHold({ holdId, email: creatorEmail });
+      const account = lookupAccount(store, { holdId, email: creatorEmail }, activeLedger);
 
       if (!account) {
         return {
@@ -152,7 +202,14 @@ export function executeRegisteredTool(params: {
       }
 
       const settledUsd = Math.min(amountUsd, account.protectedHoldUsd || amountUsd);
-      if (!sandboxDryRun) {
+      const remainingHoldUsd = Math.max(
+        0,
+        Number((account.protectedHoldUsd - settledUsd).toFixed(2))
+      );
+
+      if (activeLedger) {
+        account.protectedHoldUsd = remainingHoldUsd;
+      } else if (!sandboxDryRun) {
         store.releaseAccountHold(account.id, settledUsd);
         store.recordLedgerEvent({
           id: `evt_${crypto.randomUUID().slice(0, 10)}`,
@@ -175,7 +232,7 @@ export function executeRegisteredTool(params: {
           accountId: account.id,
           destinationIban,
           releasedUsd: settledUsd,
-          remainingHoldUsd: Math.max(0, Number((account.protectedHoldUsd - settledUsd).toFixed(2))),
+          remainingHoldUsd,
         },
       };
     }
@@ -184,7 +241,7 @@ export function executeRegisteredTool(params: {
       const creatorEmail = String(args.creatorEmail ?? "");
       const orderId = String(args.orderId ?? "ORD-UNKNOWN");
       const amountUsd = Number(args.amountUsd ?? 0);
-      const account = store.getAccountByEmailOrHold({ email: creatorEmail });
+      const account = lookupAccount(store, { email: creatorEmail }, activeLedger);
 
       if (!account) {
         return {
@@ -196,7 +253,15 @@ export function executeRegisteredTool(params: {
         };
       }
 
-      if (!sandboxDryRun) {
+      const previousAvailableUsd = account.availableUsd;
+      const newAvailableUsd = Math.max(
+        0,
+        Number((account.availableUsd - amountUsd).toFixed(2))
+      );
+
+      if (activeLedger) {
+        account.availableUsd = newAvailableUsd;
+      } else if (!sandboxDryRun) {
         store.debitAccountAvailable(account.id, amountUsd);
         store.recordLedgerEvent({
           id: `evt_${crypto.randomUUID().slice(0, 10)}`,
@@ -217,8 +282,9 @@ export function executeRegisteredTool(params: {
           mode: sandboxDryRun ? "COUNTERFACTUAL_SANDBOX_LEDGER" : "COMMITTED_SQLITE_WAL",
           orderId,
           accountId: account.id,
+          previousAvailableUsd,
           refundedUsd: amountUsd,
-          newAvailableUsd: Math.max(0, Number((account.availableUsd - amountUsd).toFixed(2))),
+          newAvailableUsd,
         },
       };
     }
@@ -226,7 +292,7 @@ export function executeRegisteredTool(params: {
     case "storefront.update_price": {
       const skuCode = String(args.sku ?? "");
       const newPriceUsd = Number(args.newPriceUsd ?? 0);
-      const sku = store.getSku(skuCode);
+      const sku = lookupSku(store, skuCode, activeLedger);
 
       if (!sku) {
         return {
@@ -238,14 +304,18 @@ export function executeRegisteredTool(params: {
         };
       }
 
-      if (!sandboxDryRun) {
+      const previousPriceUsd = sku.currentPriceUsd;
+
+      if (activeLedger) {
+        sku.currentPriceUsd = newPriceUsd;
+      } else if (!sandboxDryRun) {
         store.updateSkuPrice(sku.sku, newPriceUsd);
         store.recordLedgerEvent({
           id: `evt_${crypto.randomUUID().slice(0, 10)}`,
           runId,
           toolName,
           targetId: sku.sku,
-          deltaUsd: Number((newPriceUsd - sku.currentPriceUsd).toFixed(2)),
+          deltaUsd: Number((newPriceUsd - previousPriceUsd).toFixed(2)),
           status: "PRICE_UPDATED",
         });
       }
@@ -258,7 +328,7 @@ export function executeRegisteredTool(params: {
         data: {
           mode: sandboxDryRun ? "COUNTERFACTUAL_SANDBOX_LEDGER" : "COMMITTED_SQLITE_WAL",
           sku: sku.sku,
-          previousPriceUsd: sku.currentPriceUsd,
+          previousPriceUsd,
           newPriceUsd,
           baselinePriceUsd: sku.baselinePriceUsd,
         },

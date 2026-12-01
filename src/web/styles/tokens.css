@@ -661,6 +661,72 @@ input[type="range"].detent-slider {
   accent-color: var(--accent-primary);
 }
 
+/* Declarative Policy AST Rule Editor */
+.ast-editor-box {
+  margin-top: 10px;
+  padding: 9px 10px;
+  background: var(--surface-well);
+  border: 1px solid var(--border-structural);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ast-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ast-chip {
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: var(--surface-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  cursor: pointer;
+  transition: border-color var(--ease-detent), color var(--ease-detent);
+}
+
+.ast-chip:hover {
+  border-color: var(--accent-primary);
+  color: var(--ink-primary);
+}
+
+/* Offline Proof Drag-and-Drop Box */
+.proof-dropzone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  background: var(--surface-panel);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-control);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color var(--ease-detent), background var(--ease-detent);
+}
+
+.proof-dropzone:hover,
+.proof-dropzone.dragging {
+  border-color: var(--branch-fork);
+  background: var(--tint-fork);
+  color: var(--ink-primary);
+}
+
+.proof-check-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  font-size: 10.5px;
+  color: var(--ink-primary);
+}
+
 /* HITL Queue & Recent Traces */
 .hitl-card {
   padding: 10px;
@@ -814,6 +880,7 @@ input[type="range"].detent-slider {
   padding: 9px 14px;
   border-radius: var(--radius-control);
   border-left: 4px solid var(--accent-primary);
+  cursor: pointer;
 }
 
 @media (max-width: 1120px) {

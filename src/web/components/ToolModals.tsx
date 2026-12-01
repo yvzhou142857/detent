@@ -50,7 +50,7 @@ export function TamperProbeModal({
               </div>
               <div className="mono" style={{ fontSize: 11, color: "var(--ink-secondary)" }}>
                 Checked {result.originalVerification.checkedFrames} frames in{" "}
-                {result.originalVerification.verifiedInMs} ms
+                {result.originalVerification.verifiedInMs.toFixed(3)} ms
               </div>
               <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)" }}>
                 Key: {result.originalVerification.publicKeyFingerprint}
@@ -68,7 +68,7 @@ export function TamperProbeModal({
                 {result.tamperedVerification.reason}
               </div>
               <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)" }}>
-                Detected in {result.tamperedVerification.verifiedInMs} ms (production SQLite untouched)
+                Detected in {result.tamperedVerification.verifiedInMs.toFixed(3)} ms (production SQLite untouched)
               </div>
             </div>
           </div>

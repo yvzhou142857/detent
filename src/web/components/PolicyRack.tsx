@@ -1,10 +1,27 @@
-import { Check, Clock, GitBranch, Sliders, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Clock, Code2, GitBranch, Sliders, X } from "lucide-react";
 import type {
   ExecutionRun,
   HitlApprovalRecord,
   PolicyConfig,
   PolicyPatch,
 } from "../../shared/types.js";
+import { detentApi } from "../api/client.js";
+
+const AST_PRESETS = [
+  {
+    label: "Cap $500 + Clean",
+    expr: "exposureUsd <= 500 && !injection.detected",
+  },
+  {
+    label: "SKU >= $150",
+    expr: "args.newPriceUsd >= 150",
+  },
+  {
+    label: "No Webhooks",
+    expr: 'tool.name != "webhook.dispatch"',
+  },
+];
 
 interface PolicyRackProps {
   draftPolicy: PolicyConfig;
@@ -16,6 +33,7 @@ interface PolicyRackProps {
   onChangeDraft: (patch: PolicyPatch) => void;
   onSavePolicy: () => void;
   onResetPolicy: () => void;
+  onForkCurrentWithDraft: () => void;
   onResolveHitl: (params: {
     runId: string;
     decision: "APPROVED" | "REJECTED";
@@ -35,9 +53,39 @@ export function PolicyRack({
   onChangeDraft,
   onSavePolicy,
   onResetPolicy,
+  onForkCurrentWithDraft,
   onResolveHitl,
   onSelectRun,
 }: PolicyRackProps) {
+  const [astStatus, setAstStatus] = useState<{
+    valid: boolean;
+    nodeCount: number;
+    error: string | null;
+    empty: boolean;
+  }>({ valid: true, nodeCount: 0, error: null, empty: true });
+
+  useEffect(() => {
+    const expr = (draftPolicy.customRuleExpression ?? "").trim();
+    if (!expr) {
+      setAstStatus({ valid: true, nodeCount: 0, error: null, empty: true });
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void detentApi
+        .validatePolicyAst(expr)
+        .then((res) => {
+          if (!cancelled) setAstStatus(res);
+        })
+        .catch(() => {
+          // Ignore transient network errors while typing
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [draftPolicy.customRuleExpression]);
   return (
     <aside className="rack-column" aria-label="Policy Detent Rack & Durable Queue">
       {/* 1. Tactile Policy Detent Rack */}
@@ -177,12 +225,86 @@ export function PolicyRack({
             </label>
           </div>
 
-          <div className="scenario-buttons" style={{ marginTop: 12 }}>
+          <div className="ast-editor-box">
+            <div className="detent-row">
+              <label className="detent-label" htmlFor="custom-ast-input" style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                <Code2 size={12} />
+                <span>Live Custom Policy AST Rule</span>
+              </label>
+              <span
+                className={`badge ${
+                  astStatus.empty
+                    ? "badge-neutral"
+                    : astStatus.valid
+                      ? "badge-allow"
+                      : "badge-deny"
+                }`}
+              >
+                {astStatus.empty
+                  ? "OPTIONAL"
+                  : astStatus.valid
+                    ? `AST · ${astStatus.nodeCount} NODES`
+                    : "SYNTAX ERR"}
+              </span>
+            </div>
+            <input
+              id="custom-ast-input"
+              className="text-input"
+              style={{ fontSize: 11, padding: "6px 8px" }}
+              value={draftPolicy.customRuleExpression ?? ""}
+              placeholder="exposureUsd <= 500 && !injection.detected"
+              onChange={(e) =>
+                onChangeDraft({ customRuleExpression: e.target.value })
+              }
+            />
+            {!astStatus.valid && astStatus.error && (
+              <div className="mono" style={{ fontSize: 10.5, color: "var(--status-deny)" }}>
+                Fail-closed AST error: {astStatus.error}
+              </div>
+            )}
+            <div className="ast-chip-row">
+              {AST_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="ast-chip"
+                  onClick={() => onChangeDraft({ customRuleExpression: preset.expr })}
+                  title={preset.expr}
+                >
+                  {preset.label}
+                </button>
+              ))}
+              {(draftPolicy.customRuleExpression ?? "").trim().length > 0 && (
+                <button
+                  type="button"
+                  className="ast-chip"
+                  onClick={() => onChangeDraft({ customRuleExpression: "" })}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="scenario-buttons" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="btn btn-fork btn-sm"
+              style={{ width: "100%" }}
+              disabled={busy || !selectedRunId}
+              onClick={onForkCurrentWithDraft}
+            >
+              <GitBranch size={11} />
+              <span>Fork Active Run w/ Live Policy AST</span>
+            </button>
+          </div>
+
+          <div className="scenario-buttons" style={{ marginTop: 8 }}>
             <button
               type="button"
               className="btn btn-primary"
               style={{ flex: 1 }}
-              disabled={busy || !dirtyPolicy}
+              disabled={busy || !dirtyPolicy || !astStatus.valid}
               onClick={onSavePolicy}
             >
               Commit Policy to SQLite

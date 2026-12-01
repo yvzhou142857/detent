@@ -1,11 +1,22 @@
-import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, Fingerprint, GitBranch, ShieldAlert } from "lucide-react";
+import { useRef, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  FileCheck2,
+  Fingerprint,
+  GitBranch,
+  ShieldAlert,
+  Upload,
+} from "lucide-react";
 import type {
   ChainVerificationResult,
   DetentProofBundle,
   ExecutionFrame,
+  OfflineProofVerificationResult,
   PolicyConfig,
 } from "../../shared/types.js";
+import { detentApi } from "../api/client.js";
 
 interface FrameInspectorProps {
   frame: ExecutionFrame;
@@ -31,6 +42,68 @@ export function FrameInspector({
   onExportProof,
 }: FrameInspectorProps) {
   const [payloadTab, setPayloadTab] = useState<"output" | "input">("output");
+  const [proofJsonText, setProofJsonText] = useState("");
+  const [pinnedKey, setPinnedKey] = useState("");
+  const [draggingFile, setDraggingFile] = useState(false);
+  const [verifyingProof, setVerifyingProof] = useState(false);
+  const [proofParseError, setProofParseError] = useState<string | null>(null);
+  const [proofResult, setProofResult] = useState<OfflineProofVerificationResult | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const runProofVerification = async (rawText: string, expectedKey?: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) {
+      setProofParseError("Drop a .detent-proof.json file or paste JSON to verify.");
+      setProofResult(null);
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      setProofParseError(
+        `Invalid JSON syntax: ${err instanceof Error ? err.message : String(err)}`
+      );
+      setProofResult(null);
+      return;
+    }
+    setProofParseError(null);
+    setVerifyingProof(true);
+    try {
+      const res = await detentApi.verifyProofBundle(parsed, expectedKey);
+      setProofResult(res);
+    } catch (err) {
+      setProofParseError(err instanceof Error ? err.message : "Verification request failed");
+    } finally {
+      setVerifyingProof(false);
+    }
+  };
+
+  const handleProofFile = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      setProofJsonText(text);
+      void runProofVerification(text, pinnedKey);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleLoadActiveProof = async () => {
+    setVerifyingProof(true);
+    setProofParseError(null);
+    try {
+      const bundle = await detentApi.exportProofBundle(frame.runId);
+      const formatted = JSON.stringify(bundle, null, 2);
+      setProofJsonText(formatted);
+      const res = await detentApi.verifyProofBundle(bundle, pinnedKey);
+      setProofResult(res);
+    } catch (err) {
+      setProofParseError(err instanceof Error ? err.message : "Failed to load run proof");
+    } finally {
+      setVerifyingProof(false);
+    }
+  };
 
   return (
     <section className="panel" aria-label="Forensic Frame Inspector">
@@ -188,7 +261,7 @@ export function FrameInspector({
                     )}
                   </span>
                   <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-muted)" }}>
-                    {chainVerification.checkedFrames} frames · {chainVerification.verifiedInMs} ms
+                    {chainVerification.checkedFrames} frames · {chainVerification.verifiedInMs.toFixed(3)} ms
                   </span>
                 </div>
 
@@ -272,18 +345,146 @@ export function FrameInspector({
             </div>
 
             <div>
-              <h3 className="section-heading">Why This Matters (EU AI Act Art. 12/14)</h3>
-              <div className="crypto-card" style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
-                <div>
-                  Every reasoning frame, policy predicate, and tool argument is canonicalized,
-                  chained via <code>SHA-256(prev || body)</code>, and signed by a persistent{" "}
-                  <code>Ed25519</code> key stored in SQLite WAL.
+              <h3 className="section-heading">
+                Offline .detent-proof.json Drag-and-Drop Verifier
+              </h3>
+              <div className="crypto-card" style={{ gap: 8 }}>
+                <div
+                  className={`proof-dropzone ${draggingFile ? "dragging" : ""}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDraggingFile(true);
+                  }}
+                  onDragLeave={() => setDraggingFile(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDraggingFile(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) handleProofFile(file);
+                  }}
+                  onClick={() => fileInputRef.current?.click()}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                >
+                  <Upload size={13} />
+                  <span>
+                    Drop <code>.detent-proof.json</code> here or click to pick file (edit 1 byte to test Ed25519 forgery rejection)
+                  </span>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleProofFile(file);
+                      e.target.value = "";
+                    }}
+                  />
                 </div>
-                <div>
-                  Clicking <strong>Inject Bit-Flip Tamper Probe</strong> mutates a single byte on an
-                  isolated copy of frame <code>#{String(frame.seq).padStart(2, "0")}</code> to prove
-                  sub-millisecond cryptographic detection without corrupting your ledger.
+
+                <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  <input
+                    type="text"
+                    className="text-input"
+                    style={{ flex: 1, minWidth: 160, fontSize: 11, padding: "5px 8px" }}
+                    value={pinnedKey}
+                    onChange={(e) => setPinnedKey(e.target.value)}
+                    placeholder={`Optional --expected-key pin (e.g. ${chainVerification.publicKeyFingerprint})`}
+                    aria-label="Expected Signer Key Fingerprint"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={busy || verifyingProof}
+                    onClick={() => void handleLoadActiveProof()}
+                  >
+                    <FileCheck2 size={11} />
+                    <span>Load Current Proof</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busy || verifyingProof || !proofJsonText.trim()}
+                    onClick={() => void runProofVerification(proofJsonText, pinnedKey)}
+                  >
+                    <span>{verifyingProof ? "Verifying..." : "Verify Bundle"}</span>
+                  </button>
+                  {(proofJsonText || proofResult || proofParseError) && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setProofJsonText("");
+                        setProofResult(null);
+                        setProofParseError(null);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
                 </div>
+
+                <textarea
+                  className="text-area"
+                  style={{ minHeight: 74, fontSize: 10.5, padding: "6px 8px" }}
+                  value={proofJsonText}
+                  onChange={(e) => setProofJsonText(e.target.value)}
+                  placeholder='Paste or load .detent-proof.json here — try changing "protectedUsd" or any frame field and click Verify Bundle.'
+                  aria-label="Offline Proof Bundle JSON"
+                />
+
+                {proofParseError && (
+                  <div className="mono" style={{ fontSize: 11, color: "var(--status-deny)" }}>
+                    {proofParseError}
+                  </div>
+                )}
+
+                {proofResult && (
+                  <div
+                    style={{
+                      padding: "8px 10px",
+                      borderRadius: 3,
+                      border: `1px solid ${
+                        proofResult.valid ? "var(--status-allow)" : "var(--status-deny)"
+                      }`,
+                      background: proofResult.valid ? "var(--tint-allow)" : "var(--tint-deny)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 5,
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span className={`badge ${proofResult.valid ? "badge-allow" : "badge-deny"}`}>
+                        {proofResult.valid
+                          ? "PASS // CRYPTOGRAPHICALLY VALID"
+                          : "FAIL // TAMPERING OR FORGERY DETECTED"}
+                      </span>
+                      <span className="mono" style={{ fontSize: 10.5, color: "var(--ink-secondary)" }}>
+                        {proofResult.checkedFrames}f · {proofResult.verifiedInMs.toFixed(3)} ms
+                      </span>
+                    </div>
+                    <div className="proof-check-grid mono">
+                      <span>SHA-256: <strong>{proofResult.bundleDigestMatch ? "MATCH" : "MISMATCH"}</strong></span>
+                      <span>Ed25519 Seal: <strong>{proofResult.bundleSignatureValid ? "VALID" : "INVALID"}</strong></span>
+                      <span>RunId Bind: <strong>{proofResult.runIdConsistencyMatch ? "MATCH" : "MISMATCH"}</strong></span>
+                      <span>Chain Head: <strong>{proofResult.headHashMatch ? "MATCH" : "MISMATCH"}</strong></span>
+                    </div>
+                    {proofResult.errors.length > 0 && (
+                      <div className="mono" style={{ fontSize: 10.5, color: "var(--status-deny)" }}>
+                        {proofResult.errors.map((err, idx) => (
+                          <div key={idx}>• {err}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>

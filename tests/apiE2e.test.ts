@@ -154,4 +154,62 @@ describe("DETENT HTTP API End-to-End Integration (Real SQLite WAL)", () => {
     const mcpData = (await mcpRes.json()) as { result: { tools: unknown[] } };
     expect(mcpData.result.tools.length).toBe(5);
   });
+
+  it("validates custom Policy AST expressions via HTTP and rejects invalid syntax on PUT /api/policies", async () => {
+    const okRes = await app.request("/api/policies/validate-ast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expression: "exposureUsd <= 500 && !injection.detected" }),
+    });
+    expect(okRes.status).toBe(200);
+    const okData = (await okRes.json()) as { valid: boolean; nodeCount: number };
+    expect(okData.valid).toBe(true);
+    expect(okData.nodeCount).toBeGreaterThanOrEqual(5);
+
+    const badRes = await app.request("/api/policies", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customRuleExpression: "exposureUsd <= (" }),
+    });
+    expect(badRes.status).toBe(400);
+
+    const goodPut = await app.request("/api/policies", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customRuleExpression: "" }),
+    });
+    expect(goodPut.status).toBe(200);
+  });
+
+  it("rejects keyless header forgery and enforces ?expectedKey pinning on POST /api/proof/verify", async () => {
+    const runsRes = await app.request("/api/runs?limit=5");
+    const runs = ((await runsRes.json()) as { runs: Array<{ id: string }> }).runs;
+    const proofRes = await app.request(`/api/runs/${runs[0]!.id}/proof`);
+    const bundle = (await proofRes.json()) as {
+      publicKeyFingerprint: string;
+      run: { protectedUsd: number };
+      bundleSignature: string;
+    };
+    expect(bundle.bundleSignature.length).toBeGreaterThan(32);
+
+    // Matching expectedKey -> 200
+    const pinOk = await app.request(
+      `/api/proof/verify?expectedKey=${bundle.publicKeyFingerprint}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bundle),
+      }
+    );
+    expect(pinOk.status).toBe(200);
+
+    // Mismatched expectedKey -> 422
+    const pinBad = await app.request("/api/proof/verify?expectedKey=0000000000000000", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bundle),
+    });
+    expect(pinBad.status).toBe(422);
+    expect(((await pinBad.json()) as { expectedKeyMatch: boolean }).expectedKeyMatch).toBe(false);
+  });
 });

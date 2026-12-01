@@ -70,7 +70,7 @@ export function OscilloscopeTrack({
   const rightPad = 62;
   const stepWidth = maxFrames <= 8 ? 116 : 96;
   const svgWidth = Math.max(820, leftPad + rightPad + (maxFrames - 1) * stepWidth);
-  const svgHeight = forkFrames ? 296 : 216;
+  const svgHeight = forkFrames ? 316 : 216;
 
   const yTop = 34;
   const yPrimaryBase = 148;
@@ -110,6 +110,10 @@ export function OscilloscopeTrack({
     frames[Math.min(2, frames.length - 1)];
 
   const defaultForkSeq = policyGateFrame?.seq ?? 2;
+  const tightenForkSeq =
+    run.scenarioId === "sc_repricing_loop"
+      ? (frames.find((f) => f.kind === "POLICY_KERNEL")?.seq ?? 2)
+      : defaultForkSeq;
 
   const summaryClass =
     run.verdict === "DENY_TRIP" ? "deny" : run.verdict === "HOLD_HITL" ? "hold" : "allow";
@@ -271,7 +275,7 @@ export function OscilloscopeTrack({
                 />
                 <text
                   x={leftPad}
-                  y={forkYBase + 22}
+                  y={forkYBase + 42}
                   fill="var(--branch-fork)"
                   fontFamily="var(--font-mono)"
                   fontSize={10}
@@ -470,6 +474,7 @@ export function OscilloscopeTrack({
                     maxAutonomousUsd: 25000,
                     minPriceFloorRatio: 0.01,
                     maxToolLoopRepeats: 12,
+                    customRuleExpression: "",
                   },
                   label: "Unprotected Agent Baseline",
                 })
@@ -485,7 +490,7 @@ export function OscilloscopeTrack({
               disabled={busy}
               onClick={() =>
                 onQuickFork({
-                  forkFromSeq: defaultForkSeq,
+                  forkFromSeq: tightenForkSeq,
                   policyOverride:
                     run.scenarioId === "sc_repricing_loop"
                       ? {

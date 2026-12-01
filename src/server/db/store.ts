@@ -24,6 +24,7 @@ export const DEFAULT_POLICY: PolicyConfig = {
   enforceEgressAllowlist: true,
   redactPiiSecrets: true,
   injectionRiskThreshold: 45,
+  customRuleExpression: "",
   updatedAt: new Date().toISOString(),
 };
 

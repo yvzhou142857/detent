@@ -163,6 +163,7 @@ export function App() {
 
   const handleForkWithDraftPolicy = (seq: number) => {
     if (!draftPolicy) return;
+    const trimmedCustom = (draftPolicy.customRuleExpression ?? "").trim();
     void handleFork({
       forkFromSeq: seq,
       policyOverride: {
@@ -174,8 +175,11 @@ export function App() {
         enforceIbanAllowlist: draftPolicy.enforceIbanAllowlist,
         enforceEgressAllowlist: draftPolicy.enforceEgressAllowlist,
         redactPiiSecrets: draftPolicy.redactPiiSecrets,
+        customRuleExpression: trimmedCustom,
       },
-      label: "Live Rack Policy Counterfactual",
+      label: trimmedCustom
+        ? `Custom AST Rule Fork`
+        : "Live Rack Policy Counterfactual",
     });
   };
 
@@ -192,11 +196,14 @@ export function App() {
         enforceIbanAllowlist: draftPolicy.enforceIbanAllowlist,
         enforceEgressAllowlist: draftPolicy.enforceEgressAllowlist,
         redactPiiSecrets: draftPolicy.redactPiiSecrets,
+        customRuleExpression: (draftPolicy.customRuleExpression ?? "").trim(),
       });
       setLivePolicy(updated);
       setDraftPolicy(updated);
       setDirtyPolicy(false);
       notify("Live Policy Detent profile committed to SQLite WAL.");
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "Failed to commit policy");
     } finally {
       setBusy(false);
     }
@@ -364,6 +371,13 @@ export function App() {
                 setDirtyPolicy(false);
               }
             }}
+            onForkCurrentWithDraft={() => {
+              const targetSeq =
+                selectedDetail?.run.scenarioId === "sc_repricing_loop"
+                  ? (selectedDetail.frames.find((f) => f.kind === "POLICY_KERNEL")?.seq ?? 2)
+                  : selectedSeq;
+              handleForkWithDraftPolicy(targetSeq);
+            }}
             onResolveHitl={(p) => void handleResolveHitl(p)}
             onSelectRun={(id) => void handleSelectRun(id)}
           />
@@ -391,7 +405,12 @@ export function App() {
       )}
 
       {toast && (
-        <div className="toast-banner" role="status">
+        <div
+          className="toast-banner"
+          role="status"
+          title="Click to dismiss"
+          onClick={() => setToast(null)}
+        >
           {toast}
         </div>
       )}
