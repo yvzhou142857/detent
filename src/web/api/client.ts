@@ -1,0 +1,97 @@
+import type {
+  ChainVerificationResult,
+  ExecutionRun,
+  ForkReplayResult,
+  HitlApprovalRecord,
+  LedgerAccount,
+  LlmByokConfig,
+  PolicyConfig,
+  PolicyPatch,
+  RunDetail,
+  ScenarioDefinition,
+  StorefrontSku,
+  SystemMetrics,
+  TamperProbeResult,
+} from "../../shared/types.js";
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const detentApi = {
+  getMetrics: () => requestJson<SystemMetrics>("/api/metrics"),
+  getScenarios: () =>
+    requestJson<{ scenarios: ScenarioDefinition[] }>("/api/scenarios").then((r) => r.scenarios),
+  getPolicy: () => requestJson<PolicyConfig>("/api/policies"),
+  updatePolicy: (patch: PolicyPatch) =>
+    requestJson<PolicyConfig>("/api/policies", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  getRuns: (limit = 40) =>
+    requestJson<{ runs: ExecutionRun[] }>(`/api/runs?limit=${limit}`).then((r) => r.runs),
+  getRunDetail: (runId: string) => requestJson<RunDetail>(`/api/runs/${encodeURIComponent(runId)}`),
+  executeRun: (body: {
+    scenarioId?: string;
+    title?: string;
+    payload?: Record<string, unknown>;
+    policyOverride?: PolicyPatch;
+    byok?: LlmByokConfig;
+  }) =>
+    requestJson<RunDetail>("/api/runs", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  forkRun: (
+    runId: string,
+    body: {
+      forkFromSeq: number;
+      policyOverride: PolicyPatch;
+      payloadPatch?: Record<string, unknown>;
+      label?: string;
+    }
+  ) =>
+    requestJson<ForkReplayResult>(`/api/runs/${encodeURIComponent(runId)}/fork`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  resumeHitl: (
+    runId: string,
+    body: {
+      decision: "APPROVED" | "REJECTED";
+      reviewerNote?: string;
+      patchedArgs?: Record<string, unknown>;
+    }
+  ) =>
+    requestJson<RunDetail>(`/api/runs/${encodeURIComponent(runId)}/resume`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  verifyChain: (runId: string) =>
+    requestJson<ChainVerificationResult>(`/api/runs/${encodeURIComponent(runId)}/verify`),
+  runTamperProbe: (runId: string, targetSeq?: number) =>
+    requestJson<TamperProbeResult>(`/api/runs/${encodeURIComponent(runId)}/tamper-probe`, {
+      method: "POST",
+      body: JSON.stringify(targetSeq !== undefined ? { targetSeq } : {}),
+    }),
+  getPendingApprovals: () =>
+    requestJson<{ pending: HitlApprovalRecord[] }>("/api/approvals").then((r) => r.pending),
+  getLedger: () =>
+    requestJson<{ accounts: LedgerAccount[]; skus: StorefrontSku[] }>("/api/ledger"),
+  callMcpRaw: (rpcEnvelope: Record<string, unknown>) =>
+    requestJson<Record<string, unknown>>("/api/mcp", {
+      method: "POST",
+      body: JSON.stringify(rpcEnvelope),
+    }),
+};
