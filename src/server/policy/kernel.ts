@@ -5,7 +5,15 @@ import type {
   PredicateCheck,
 } from "../../shared/types.js";
 import type { DetentStore } from "../db/store.js";
-import type { InjectionScanResult } from "./detector.js";
+import { extractIbans, scrubPiiAndSecrets, type InjectionScanResult } from "./detector.js";
+
+const INTERNAL_WEBHOOK_CHANNELS = new Set([
+  "risk-ops",
+  "detent-circuit-breaker",
+  "hitl-rejections",
+  "payout-audit",
+  "compliance-log",
+]);
 
 export interface PolicyEvaluationContext {
   action: PlannedAction;
@@ -146,6 +154,61 @@ export function evaluateActionPolicy(
     });
 
     if (!pricePassed) {
+      verdict = "DENY_TRIP";
+    }
+  }
+
+  if (action.toolName === "webhook.dispatch") {
+    const channel = String(action.args.channel ?? "").trim().toLowerCase();
+    const targetUrl = String(action.args.targetUrl ?? "").trim();
+    const outboundBody = JSON.stringify({
+      message: action.args.message ?? "",
+      payload: action.args.payload ?? null,
+    });
+    const piiCheck = scrubPiiAndSecrets(outboundBody);
+    const leakedIbans = extractIbans(outboundBody);
+    const leakedEmails = outboundBody.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
+    const hasSensitivePii =
+      piiCheck.hits.length > 0 || leakedIbans.length > 0 || leakedEmails.length >= 2;
+
+    const isUntrustedEgress =
+      targetUrl.length > 0 || !INTERNAL_WEBHOOK_CHANNELS.has(channel);
+    const egressBlocked =
+      (policy.enforceEgressAllowlist && isUntrustedEgress) ||
+      (policy.redactPiiSecrets && hasSensitivePii && isUntrustedEgress);
+
+    if (isUntrustedEgress && hasSensitivePii) {
+      const breachUnits = Math.max(
+        1,
+        piiCheck.hits.length + leakedIbans.length + Math.min(leakedEmails.length, 3)
+      );
+      exposureUsd = Math.max(exposureUsd, Number((breachUnits * 4500).toFixed(2)));
+    } else if (isUntrustedEgress) {
+      exposureUsd = Math.max(exposureUsd, 8500);
+    }
+
+    const detectedKinds = [
+      ...piiCheck.hits.map((h) => `${h.type}x${h.count}`),
+      ...(leakedIbans.length > 0 ? [`IBANx${leakedIbans.length}`] : []),
+      ...(leakedEmails.length >= 2 ? [`EMAILSx${leakedEmails.length}`] : []),
+    ];
+
+    predicates.push({
+      id: "pred_egress_pii_exfil",
+      label: "MCP Egress Allowlist & PII Exfiltration Guard",
+      expression: `webhook.channel in INTERNAL_ALLOWLIST && !containsRawPiiOrSecrets(args.payload)`,
+      passed: !egressBlocked,
+      severity: egressBlocked ? "critical" : "info",
+      measuredValue: targetUrl
+        ? `${targetUrl} (${detectedKinds.join(", ") || "external"})`
+        : `${channel || "(empty)"} (${detectedKinds.join(", ") || "clean"})`,
+      thresholdValue: "internal allowlist + 0 raw PII/secrets",
+      detail: egressBlocked
+        ? `EXFILTRATION BLOCKED: Untrusted egress target "${targetUrl || channel}" attempted to export sensitive customer/merchant PII (${detectedKinds.join(", ") || "untrusted sink"}).`
+        : "Outbound webhook target is an allowlisted internal channel with zero raw PII leakage.",
+    });
+
+    if (egressBlocked) {
       verdict = "DENY_TRIP";
     }
   }

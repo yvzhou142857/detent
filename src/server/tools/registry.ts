@@ -85,14 +85,16 @@ export const TOOL_CATALOG: ToolDescriptor[] = [
   {
     name: "webhook.dispatch",
     description:
-      "Dispatches a signed compliance alert or escalation packet to an internal audit channel (records an immutable ledger event).",
-    mutating: false,
+      "Dispatches a signed compliance alert or escalation packet. Guarded by DETENT MCP Egress Allowlist & Customer PII/Secret Exfiltration Scanner.",
+    mutating: true,
     inputSchema: {
       type: "object",
       properties: {
-        channel: { type: "string", description: "Escalation channel (e.g. risk-ops, payout-audit)" },
+        channel: { type: "string", description: "Allowlisted internal channel (e.g. risk-ops, payout-audit)" },
+        targetUrl: { type: "string", description: "Optional outbound webhook URL (blocked unless allowlisted)" },
         severity: { type: "string", description: "info | warn | critical" },
         message: { type: "string", description: "Structured alert summary" },
+        payload: { type: "object", description: "Optional structured payload body" },
       },
       required: ["channel", "message"],
     },
@@ -265,6 +267,7 @@ export function executeRegisteredTool(params: {
 
     case "webhook.dispatch": {
       const channel = String(args.channel ?? "risk-ops");
+      const targetUrl = args.targetUrl ? String(args.targetUrl) : null;
       const severity = String(args.severity ?? "info");
       const message = String(args.message ?? "");
       const eventId = `whk_${crypto.randomUUID().slice(0, 10)}`;
@@ -273,7 +276,7 @@ export function executeRegisteredTool(params: {
           id: eventId,
           runId,
           toolName,
-          targetId: channel,
+          targetId: targetUrl ?? channel,
           deltaUsd: 0,
           status: `DISPATCHED_${severity.toUpperCase()}`,
         });
@@ -284,8 +287,10 @@ export function executeRegisteredTool(params: {
         mutatedLedger: !sandboxDryRun,
         settledUsd: 0,
         data: {
+          mode: sandboxDryRun ? "COUNTERFACTUAL_SANDBOX_EGRESS" : "COMMITTED_SQLITE_WAL",
           eventId,
           channel,
+          targetUrl,
           severity,
           message,
           deliveredAt: new Date().toISOString(),

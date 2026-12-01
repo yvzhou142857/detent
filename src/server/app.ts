@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { z } from "zod";
+import type { DetentProofBundle } from "../shared/types.js";
+import { verifyOfflineProofBundle } from "./crypto/flightRecorder.js";
 import type { DetentRuntime } from "./engine/runtime.js";
 import { SCENARIOS } from "./engine/scenarios.js";
 import { handleMcpJsonRpc, type JsonRpcRequest } from "./mcp/handler.js";
@@ -16,6 +18,7 @@ const PolicyPatchSchema = z.object({
   blockPromptInjection: z.boolean().optional(),
   stripZeroWidth: z.boolean().optional(),
   enforceIbanAllowlist: z.boolean().optional(),
+  enforceEgressAllowlist: z.boolean().optional(),
   redactPiiSecrets: z.boolean().optional(),
   injectionRiskThreshold: z.number().min(5).max(100).optional(),
 });
@@ -190,6 +193,27 @@ export function createDetentApp(runtime: DetentRuntime, staticDir?: string): Hon
     const parsed = TamperProbeSchema.parse(body);
     const result = runtime.runTamperProbe(c.req.param("id"), parsed.targetSeq);
     return c.json(result);
+  });
+
+  // Standalone offline-verifiable cryptographic proof bundle (.detent-proof.json)
+  app.get("/api/runs/:id/proof", (c) => {
+    const runId = c.req.param("id");
+    try {
+      const bundle = runtime.exportRunProof(runId);
+      const wantsDownload = c.req.query("download") === "1";
+      if (wantsDownload) {
+        c.header("Content-Disposition", `attachment; filename="${runId}.detent-proof.json"`);
+      }
+      return c.json(bundle);
+    } catch {
+      return c.json({ error: "Run not found" }, 404);
+    }
+  });
+
+  app.post("/api/proof/verify", async (c) => {
+    const bundle = (await c.req.json()) as DetentProofBundle;
+    const verification = verifyOfflineProofBundle(bundle);
+    return c.json(verification, verification.valid ? 200 : 422);
   });
 
   // Real JSON-RPC 2.0 Model Context Protocol (MCP) Guarded Endpoint

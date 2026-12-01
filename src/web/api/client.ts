@@ -1,10 +1,12 @@
 import type {
   ChainVerificationResult,
+  DetentProofBundle,
   ExecutionRun,
   ForkReplayResult,
   HitlApprovalRecord,
   LedgerAccount,
   LlmByokConfig,
+  OfflineProofVerificationResult,
   PolicyConfig,
   PolicyPatch,
   RunDetail,
@@ -84,6 +86,13 @@ export const detentApi = {
     requestJson<TamperProbeResult>(`/api/runs/${encodeURIComponent(runId)}/tamper-probe`, {
       method: "POST",
       body: JSON.stringify(targetSeq !== undefined ? { targetSeq } : {}),
+    }),
+  exportProofBundle: (runId: string) =>
+    requestJson<DetentProofBundle>(`/api/runs/${encodeURIComponent(runId)}/proof`),
+  verifyProofBundle: (bundle: DetentProofBundle) =>
+    requestJson<OfflineProofVerificationResult>("/api/proof/verify", {
+      method: "POST",
+      body: JSON.stringify(bundle),
     }),
   getPendingApprovals: () =>
     requestJson<{ pending: HitlApprovalRecord[] }>("/api/approvals").then((r) => r.pending),

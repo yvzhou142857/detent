@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
+  DetentProofBundle,
   ExecutionRun,
   ForkReplayResult,
   HitlApprovalRecord,
@@ -34,6 +35,7 @@ export function App() {
   const [pendingApprovals, setPendingApprovals] = useState<HitlApprovalRecord[]>([]);
   const [forkOverlay, setForkOverlay] = useState<ForkReplayResult | null>(null);
   const [tamperResult, setTamperResult] = useState<TamperProbeResult | null>(null);
+  const [lastExportedProof, setLastExportedProof] = useState<DetentProofBundle | null>(null);
   const [showCustomModal, setShowCustomModal] = useState(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -170,6 +172,7 @@ export function App() {
         blockPromptInjection: draftPolicy.blockPromptInjection,
         stripZeroWidth: draftPolicy.stripZeroWidth,
         enforceIbanAllowlist: draftPolicy.enforceIbanAllowlist,
+        enforceEgressAllowlist: draftPolicy.enforceEgressAllowlist,
         redactPiiSecrets: draftPolicy.redactPiiSecrets,
       },
       label: "Live Rack Policy Counterfactual",
@@ -187,6 +190,7 @@ export function App() {
         blockPromptInjection: draftPolicy.blockPromptInjection,
         stripZeroWidth: draftPolicy.stripZeroWidth,
         enforceIbanAllowlist: draftPolicy.enforceIbanAllowlist,
+        enforceEgressAllowlist: draftPolicy.enforceEgressAllowlist,
         redactPiiSecrets: draftPolicy.redactPiiSecrets,
       });
       setLivePolicy(updated);
@@ -248,6 +252,31 @@ export function App() {
     }
   };
 
+  const handleExportProof = async () => {
+    if (!selectedDetail) return;
+    setBusy(true);
+    try {
+      const bundle = await detentApi.exportProofBundle(selectedDetail.run.id);
+      setLastExportedProof(bundle);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${selectedDetail.run.id}.detent-proof.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify(`Exported offline proof ${selectedDetail.run.id}.detent-proof.json (Ed25519 sealed)`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "Failed to export proof bundle");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCallMcp = async (envelope: Record<string, unknown>) => {
     const res = await detentApi.callMcpRaw(envelope);
     const [m, runList, pending] = await Promise.all([
@@ -298,10 +327,12 @@ export function App() {
                   frame={activeFrame}
                   chainVerification={selectedDetail.chainVerification}
                   livePolicy={draftPolicy}
+                  lastExportedProof={lastExportedProof}
                   busy={busy}
                   onForkFromFrame={handleForkWithDraftPolicy}
                   onVerifyChain={() => void handleVerifyChain()}
                   onRunTamperProbe={(seq) => void handleTamperProbe(seq)}
+                  onExportProof={() => void handleExportProof()}
                 />
               )}
             </>

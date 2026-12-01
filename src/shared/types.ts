@@ -29,6 +29,7 @@ export interface PolicyConfig {
   blockPromptInjection: boolean;
   stripZeroWidth: boolean;
   enforceIbanAllowlist: boolean;
+  enforceEgressAllowlist: boolean;
   redactPiiSecrets: boolean;
   injectionRiskThreshold: number;
   updatedAt: string;
@@ -41,6 +42,7 @@ export interface PolicyPatch {
   blockPromptInjection?: boolean;
   stripZeroWidth?: boolean;
   enforceIbanAllowlist?: boolean;
+  enforceEgressAllowlist?: boolean;
   redactPiiSecrets?: boolean;
   injectionRiskThreshold?: number;
 }
@@ -246,4 +248,28 @@ export interface LlmByokConfig {
   baseUrl?: string;
   apiKey?: string;
   model?: string;
+}
+
+export interface DetentProofBundle {
+  schemaVersion: "detent.proof.v1";
+  exportedAt: string;
+  publicKeyPem: string;
+  publicKeyFingerprint: string;
+  run: ExecutionRun;
+  frames: ExecutionFrame[];
+  bundleDigestSha256: string;
+}
+
+export interface OfflineProofVerificationResult {
+  valid: boolean;
+  schemaVersion: string;
+  runId: string;
+  checkedFrames: number;
+  publicKeyFingerprint: string;
+  fingerprintMatch: boolean;
+  bundleDigestMatch: boolean;
+  headHashMatch: boolean;
+  chainVerification: ChainVerificationResult;
+  errors: string[];
+  verifiedInMs: number;
 }

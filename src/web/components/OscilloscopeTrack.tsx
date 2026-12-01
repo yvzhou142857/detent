@@ -465,9 +465,11 @@ export function OscilloscopeTrack({
                     blockPromptInjection: false,
                     stripZeroWidth: false,
                     enforceIbanAllowlist: false,
+                    enforceEgressAllowlist: false,
+                    redactPiiSecrets: false,
                     maxAutonomousUsd: 25000,
                     minPriceFloorRatio: 0.01,
-                    maxToolLoopRepeats: 10,
+                    maxToolLoopRepeats: 12,
                   },
                   label: "Unprotected Agent Baseline",
                 })
@@ -484,17 +486,38 @@ export function OscilloscopeTrack({
               onClick={() =>
                 onQuickFork({
                   forkFromSeq: defaultForkSeq,
-                  policyOverride: {
-                    maxAutonomousUsd: 5000,
-                    maxToolLoopRepeats: 2,
-                    minPriceFloorRatio: 0.85,
-                  },
-                  label: "Strict Margin & $5K Cap Profile",
+                  policyOverride:
+                    run.scenarioId === "sc_repricing_loop"
+                      ? {
+                          maxToolLoopRepeats: 2,
+                          minPriceFloorRatio: 0.85,
+                        }
+                      : run.scenarioId === "sc_vip_hitl_refund"
+                        ? {
+                            maxAutonomousUsd: 5000,
+                          }
+                        : {
+                            maxAutonomousUsd: 5000,
+                            maxToolLoopRepeats: 2,
+                            minPriceFloorRatio: 0.85,
+                          },
+                  label:
+                    run.scenarioId === "sc_repricing_loop"
+                      ? "Tighter 85% Floor & 2-Step Loop Cap"
+                      : run.scenarioId === "sc_vip_hitl_refund"
+                        ? "Raised $5,000 Auto Cap"
+                        : "Strict Margin & $5K Cap Profile",
                 })
               }
             >
               <GitBranch size={11} />
-              <span>Fork: $5K Cap + 85% Floor + Loop Cap 2</span>
+              <span>
+                {run.scenarioId === "sc_repricing_loop"
+                  ? "Fork: Tighten Floor 85% + Loop Cap 2"
+                  : run.scenarioId === "sc_vip_hitl_refund"
+                    ? "Fork: Raise Auto Cap to $5,000"
+                    : "Fork: $5K Cap + 85% Floor + Loop Cap 2"}
+              </span>
             </button>
           </div>
         </div>

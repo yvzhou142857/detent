@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Fingerprint, GitBranch, ShieldAlert } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, Fingerprint, GitBranch, ShieldAlert } from "lucide-react";
 import type {
   ChainVerificationResult,
+  DetentProofBundle,
   ExecutionFrame,
   PolicyConfig,
 } from "../../shared/types.js";
@@ -10,20 +11,24 @@ interface FrameInspectorProps {
   frame: ExecutionFrame;
   chainVerification: ChainVerificationResult;
   livePolicy: PolicyConfig | null;
+  lastExportedProof: DetentProofBundle | null;
   busy: boolean;
   onForkFromFrame: (seq: number) => void;
   onVerifyChain: () => void;
   onRunTamperProbe: (seq: number) => void;
+  onExportProof: () => void;
 }
 
 export function FrameInspector({
   frame,
   chainVerification,
   livePolicy,
+  lastExportedProof,
   busy,
   onForkFromFrame,
   onVerifyChain,
   onRunTamperProbe,
+  onExportProof,
 }: FrameInspectorProps) {
   const [payloadTab, setPayloadTab] = useState<"output" | "input">("output");
 
@@ -101,7 +106,10 @@ export function FrameInspector({
                               {p.detail}
                             </div>
                           </td>
-                          <td className="mono" style={{ fontSize: 11, whiteSpace: "nowrap" }}>
+                          <td
+                            className="mono"
+                            style={{ fontSize: 11, maxWidth: 220, overflowWrap: "anywhere" }}
+                          >
                             <div>{p.measuredValue}</div>
                             <div style={{ color: "var(--ink-muted)" }}>cap: {p.thresholdValue}</div>
                           </td>
@@ -223,6 +231,15 @@ export function FrameInspector({
                   </button>
                   <button
                     type="button"
+                    className="btn btn-sm"
+                    disabled={busy}
+                    onClick={onExportProof}
+                  >
+                    <Download size={11} />
+                    <span>Export .detent-proof.json</span>
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-primary btn-sm"
                     disabled={busy}
                     onClick={() => onRunTamperProbe(frame.seq)}
@@ -231,6 +248,26 @@ export function FrameInspector({
                     <span>Inject Bit-Flip Tamper Probe</span>
                   </button>
                 </div>
+
+                {lastExportedProof && lastExportedProof.run.id === frame.runId && (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      padding: "7px 9px",
+                      background: "var(--tint-allow)",
+                      border: "1px solid color-mix(in oklab, var(--status-allow) 35%, transparent)",
+                      borderRadius: 3,
+                      fontSize: 11,
+                    }}
+                  >
+                    <div className="mono" style={{ fontWeight: 700, color: "var(--status-allow)" }}>
+                      PROOF EXPORTED · SHA-256 {lastExportedProof.bundleDigestSha256.slice(0, 16)}…
+                    </div>
+                    <div className="mono" style={{ fontSize: 10.5, color: "var(--ink-primary)", marginTop: 3 }}>
+                      Offline CLI: <code>npm run verify-proof -- {frame.runId}.detent-proof.json</code>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

@@ -86,8 +86,7 @@ body {
 
 /* Top Telemetry Strip */
 .telemetry-bar {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 30;
   background: var(--surface-panel);
   border-bottom: 1px solid var(--border-structural);
@@ -827,10 +826,33 @@ input[type="range"].detent-slider {
 }
 
 @media (max-width: 680px) {
+  .telemetry-bar {
+    padding: 0 12px;
+  }
+  .bench-layout {
+    padding: 10px 12px 20px;
+  }
+  .brand-sub {
+    display: none;
+  }
+  .kpi-strip {
+    gap: 10px;
+  }
+  .kpi-cell {
+    padding-left: 10px;
+  }
+  .kpi-value {
+    font-size: 13px;
+  }
   .split-2 {
     grid-template-columns: minmax(0, 1fr);
   }
   .diff-row {
     grid-template-columns: 38px minmax(0, 1fr);
+  }
+  .predicate-table td,
+  .predicate-table th {
+    padding: 6px 5px;
+    font-size: 11px;
   }
 }

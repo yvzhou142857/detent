@@ -156,6 +156,16 @@ export function PolicyRack({
               />
             </label>
             <label className="toggle-item">
+              <span>Enforce MCP Egress &amp; PII Allowlist</span>
+              <input
+                type="checkbox"
+                checked={draftPolicy.enforceEgressAllowlist}
+                onChange={(e) =>
+                  onChangeDraft({ enforceEgressAllowlist: e.target.checked })
+                }
+              />
+            </label>
+            <label className="toggle-item">
               <span>Redact High-Entropy Secrets / PII</span>
               <input
                 type="checkbox"
@@ -205,7 +215,7 @@ export function PolicyRack({
           {pendingApprovals.length === 0 ? (
             <div style={{ fontSize: 12, color: "var(--ink-muted)" }}>
               No workflows currently paused at a human-in-the-loop checkpoint. Trigger{" "}
-              <strong>SC-03</strong> to spawn a live durable pause.
+              <strong>SC-04</strong> to spawn a live durable pause.
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>

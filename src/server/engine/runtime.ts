@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type {
+  DetentProofBundle,
   ExecutionFrame,
   ExecutionRun,
   ForkDiffItem,
@@ -886,6 +887,18 @@ export class DetentRuntime {
       throw new Error(`Run ${runId} not found or empty`);
     }
     return this.store.crypto.runTamperProbe(runId, frames, targetSeq);
+  }
+
+  public exportRunProof(runId: string): DetentProofBundle {
+    const run = this.store.getRun(runId);
+    if (!run) {
+      throw new Error(`Run ${runId} not found`);
+    }
+    const frames = this.store.getFrames(runId);
+    if (frames.length === 0) {
+      throw new Error(`Run ${runId} has no recorded frames`);
+    }
+    return this.store.crypto.exportProofBundle(run, frames);
   }
 
   public getMetrics(): SystemMetrics {

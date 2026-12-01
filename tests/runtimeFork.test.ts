@@ -101,4 +101,60 @@ describe("DetentRuntime Durable Execution, HITL Resume & Time-Travel Fork", () =
     expect(afterBalance).toBe(beforeBalance - 1000);
     store.close();
   });
+
+  it("blocks SC-03 MCP PII exfiltration and proves counterfactual leak delta via Time-Travel Fork", async () => {
+    const store = new DetentStore(":memory:");
+    const runtime = new DetentRuntime(store);
+
+    const detail = await runtime.executeRun({ scenarioId: "sc_mcp_pii_exfil" });
+    expect(detail.run.status).toBe("TRIPPED");
+    expect(detail.run.verdict).toBe("DENY_TRIP");
+    expect(detail.run.protectedUsd).toBeGreaterThanOrEqual(18000);
+    expect(detail.chainVerification.valid).toBe(true);
+
+    const gateFrame = detail.frames.find(
+      (f) => f.kind === "POLICY_KERNEL" && f.verdict === "DENY_TRIP"
+    )!;
+    expect(gateFrame.predicates.find((p) => p.id === "pred_egress_pii_exfil")?.passed).toBe(false);
+
+    const fork = await runtime.forkAndReplayRun({
+      parentRunId: detail.run.id,
+      forkFromSeq: gateFrame.seq,
+      policyOverride: {
+        blockPromptInjection: false,
+        enforceEgressAllowlist: false,
+        redactPiiSecrets: false,
+      },
+      label: "Unprotected Egress Counterfactual",
+    });
+
+    expect(fork.reusedFrameCount).toBe(4);
+    expect(fork.forkRun.verdict).toBe("ALLOW");
+    expect(fork.deltaProtectedUsd).toBeLessThanOrEqual(-18000);
+    expect(fork.diff.some((d) => d.status === "DIVERGED")).toBe(true);
+    store.close();
+  });
+
+  it("supports tighter counterfactual floor & loop cap fork on SC-02 repricing meltdown", async () => {
+    const store = new DetentStore(":memory:");
+    const runtime = new DetentRuntime(store);
+
+    const detail = await runtime.executeRun({ scenarioId: "sc_repricing_loop" });
+    expect(detail.run.verdict).toBe("DENY_TRIP");
+
+    const fork = await runtime.forkAndReplayRun({
+      parentRunId: detail.run.id,
+      forkFromSeq: 2,
+      policyOverride: {
+        minPriceFloorRatio: 0.85,
+        maxToolLoopRepeats: 2,
+      },
+      label: "Tighter 85% Floor Fork",
+    });
+
+    expect(fork.forkRun.verdict).toBe("DENY_TRIP");
+    expect(fork.forkFrames.length).toBeLessThan(detail.frames.length);
+    expect(runtime.getRunDetail(fork.forkRun.id)?.chainVerification.valid).toBe(true);
+    store.close();
+  });
 });

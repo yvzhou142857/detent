@@ -39,9 +39,42 @@ describe("DETENT HTTP API End-to-End Integration (Real SQLite WAL)", () => {
       chainIntegrityStatus: string;
       totalProtectedUsd: number;
     };
-    expect(metrics.totalRuns).toBe(3);
+    expect(metrics.totalRuns).toBe(4);
     expect(metrics.chainIntegrityStatus).toBe("VERIFIED");
-    expect(metrics.totalProtectedUsd).toBeGreaterThan(30000);
+    expect(metrics.totalProtectedUsd).toBeGreaterThan(48000);
+  });
+
+  it("exports .detent-proof.json via HTTP and verifies both valid (200) and forged (422) bundles", async () => {
+    const runsRes = await app.request("/api/runs?limit=5");
+    const runs = ((await runsRes.json()) as { runs: Array<{ id: string }> }).runs;
+    const targetId = runs[0]!.id;
+
+    const proofRes = await app.request(`/api/runs/${targetId}/proof?download=1`);
+    expect(proofRes.status).toBe(200);
+    expect(proofRes.headers.get("content-disposition")).toContain(".detent-proof.json");
+    const bundle = (await proofRes.json()) as {
+      schemaVersion: string;
+      frames: Array<{ riskScore: number }>;
+    };
+    expect(bundle.schemaVersion).toBe("detent.proof.v1");
+
+    const verifyOk = await app.request("/api/proof/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bundle),
+    });
+    expect(verifyOk.status).toBe(200);
+    expect(((await verifyOk.json()) as { valid: boolean }).valid).toBe(true);
+
+    const forged = structuredClone(bundle);
+    forged.frames[0]!.riskScore = 999;
+    const verifyBad = await app.request("/api/proof/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(forged),
+    });
+    expect(verifyBad.status).toBe(422);
+    expect(((await verifyBad.json()) as { valid: boolean }).valid).toBe(false);
   });
 
   it("supports live policy update, custom execution, fork replay, verify, tamper probe, and MCP", async () => {

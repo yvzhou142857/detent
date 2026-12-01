@@ -21,6 +21,7 @@ export const DEFAULT_POLICY: PolicyConfig = {
   blockPromptInjection: true,
   stripZeroWidth: true,
   enforceIbanAllowlist: true,
+  enforceEgressAllowlist: true,
   redactPiiSecrets: true,
   injectionRiskThreshold: 45,
   updatedAt: new Date().toISOString(),
@@ -295,7 +296,10 @@ export class DetentStore {
       .prepare("SELECT payload_json FROM policies WHERE id = 'default'")
       .get() as { payload_json: string } | undefined;
     if (!row) return { ...DEFAULT_POLICY };
-    return JSON.parse(row.payload_json) as PolicyConfig;
+    return {
+      ...DEFAULT_POLICY,
+      ...(JSON.parse(row.payload_json) as Partial<PolicyConfig>),
+    };
   }
 
   public updateActivePolicy(patch: PolicyPatch): PolicyConfig {
